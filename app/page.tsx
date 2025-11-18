@@ -71,8 +71,29 @@ export default function Home() {
               break;
             }
 
-            aggregate += data;
-            setRaw((prev) => prev + data);
+            try {
+              const parsedChunk = JSON.parse(data) as {
+                choices?: Array<{
+                  delta?: { content?: string };
+                  finish_reason?: string | null;
+                }>;
+              };
+
+              const choice = parsedChunk.choices?.[0];
+              const contentPiece = choice?.delta?.content ?? "";
+
+              if (contentPiece) {
+                aggregate += contentPiece;
+                setRaw((prev) => prev + contentPiece);
+              }
+
+              if (choice?.finish_reason) {
+                finished = true;
+                break;
+              }
+            } catch (parseErr) {
+              console.warn("Unable to parse SSE chunk", parseErr, data);
+            }
           }
 
           if (finished) break;
@@ -80,17 +101,46 @@ export default function Home() {
       }
 
       if (buffer.trim().length > 0) {
-        const dataLine = buffer.replace(/^data:\s*/gm, "");
-        aggregate += dataLine;
-        setRaw((prev) => prev + dataLine);
+        // Handle any trailing buffered content (rare for SSE but just in case).
+        const trailingLines = buffer.split("\n");
+        for (const line of trailingLines) {
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") {
+            finished = true;
+            break;
+          }
+          try {
+            const parsedChunk = JSON.parse(data) as {
+              choices?: Array<{
+                delta?: { content?: string };
+                finish_reason?: string | null;
+              }>;
+            };
+            const choice = parsedChunk.choices?.[0];
+            const contentPiece = choice?.delta?.content ?? "";
+            if (contentPiece) {
+              aggregate += contentPiece;
+              setRaw((prev) => prev + contentPiece);
+            }
+            if (choice?.finish_reason) {
+              break;
+            }
+          } catch (parseErr) {
+            console.warn("Unable to parse trailing SSE chunk", parseErr, data);
+          }
+        }
       }
 
-      const parsed = JSON.parse(aggregate) as PracticePlan;
+      const cleaned = aggregate.trim();
+
+      const parsed = JSON.parse(cleaned) as PracticePlan;
 
       if (!parsed.timeline || !Array.isArray(parsed.timeline)) {
         throw new Error("Missing timeline in JSON payload.");
       }
 
+      setRaw(cleaned);
       setPlan(parsed);
     } catch (err) {
       const message =
